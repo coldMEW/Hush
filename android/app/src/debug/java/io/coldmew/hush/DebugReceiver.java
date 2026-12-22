@@ -63,6 +63,19 @@ public class DebugReceiver extends BroadcastReceiver {
                 Log.i("Hush", "TEST_MUTE unmuted, music muted=" + am.isStreamMute(android.media.AudioManager.STREAM_MUSIC)
                         + " volume=" + am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC));
             }, "hush-test-mute").start();
+        } else if ("io.coldmew.hush.TEST_USB".equals(i.getAction())) {
+            // USB and Wireless debugging off for --ei seconds N, then USB debugging on again, from
+            // Hush's own process (adb is gone meanwhile): the helper dies with adbd and has to come
+            // back without Wi-Fi. Needs WRITE_SECURE_SETTINGS (the helper grants it).
+            int s = i.getIntExtra("seconds", 10);
+            new Thread(() -> {
+                android.content.ContentResolver r = c.getContentResolver();
+                android.provider.Settings.Global.putInt(r, HelperControl.ADB_WIFI, 0);
+                android.provider.Settings.Global.putInt(r, android.provider.Settings.Global.ADB_ENABLED, 0);
+                android.os.SystemClock.sleep(s * 1000L);
+                android.provider.Settings.Global.putInt(r, android.provider.Settings.Global.ADB_ENABLED, 1);
+                Log.i("Hush", "TEST_USB USB debugging on again");
+            }, "hush-test-usb").start();
         } else if ("io.coldmew.hush.TEST_INSTALL".equals(i.getAction())) {
             // The updater's install step with a local APK (files/test-update.apk, copied in with
             // run-as): marks the update like Updater does, then installs through the helper.

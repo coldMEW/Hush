@@ -162,6 +162,12 @@ and Hush's helper with it. So with **Skip** selected, Hush turns USB debugging o
 **Recent activity**). If the helper does stop, ads are muted until Wi-Fi is back, and Hush resumes
 by itself. With no internet at all (no Wi-Fi and no mobile data), Hush mutes only Spotify for an
 ad instead of skipping it, because Spotify can't load the next song after a restart.
+
+If you switch USB debugging off now and then, turn on **Restart without Wi-Fi** in Settings (or run
+`adb tcpip 5555` yourself once per reboot). Hush then starts its helper again by itself, without
+Wi-Fi, as soon as USB debugging is back on. This opens adb on a random port to every network the
+phone is on; connecting still needs a key you allowed, and Hush won't open it on a phone where adb
+lets anyone in without one (possible with an unlocked bootloader or a custom ROM).
 </details>
 
 <details>

@@ -129,7 +129,7 @@ public final class AdbMdns {
 
     // Something (adbd) listens on this local port: binding to it fails. Unlike a test connection,
     // this does not touch adbd.
-    static boolean inUse(int port) {
+    public static boolean inUse(int port) {
         try (java.net.ServerSocket s = new java.net.ServerSocket()) {
             s.bind(new java.net.InetSocketAddress("127.0.0.1", port), 1);
             return false;

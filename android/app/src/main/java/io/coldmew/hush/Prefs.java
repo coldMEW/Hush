@@ -98,6 +98,12 @@ final class Prefs {
     void listenerAsked(boolean v) { sp.edit().putBoolean("listener_asked", v).apply(); }
     boolean autoRestart() { return sp.getBoolean("auto_restart", false); }
     void autoRestart(boolean v) { sp.edit().putBoolean("auto_restart", v).apply(); }
+    // "Restart without Wi-Fi": Hush keeps adb over TCP open (see HelperControl.openTcp).
+    boolean adbTcp() { return sp.getBoolean("adb_tcp", false); }
+    void adbTcp(boolean v) { sp.edit().putBoolean("adb_tcp", v).apply(); }
+    // The random port Hush opened it on (0: none yet).
+    int tcpPort() { return sp.getInt("adb_tcp_port", 0); }
+    void tcpPort(int v) { sp.edit().putInt("adb_tcp_port", v).apply(); }
     String phoneTest() { return sp.getString("phone_test", TEST_NONE); }
     void phoneTest(String v) { sp.edit().putString("phone_test", v).commit(); }
     // Android's boot count when the helper last connected: a different count means the phone has

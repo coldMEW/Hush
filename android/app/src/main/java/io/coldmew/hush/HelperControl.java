@@ -32,7 +32,8 @@ import java.util.concurrent.Executors;
 //    key, starts the helper and waits for it to hand over its Binder.
 //  - Self-healing: if the helper dies, it is started again (at most 3 times in 10 minutes); if that
 //    is not possible, skipping falls back to Mute and one "tap to fix" notification is shown.
-//  - Turning Wireless debugging on (by the user) starts the helper by itself.
+//  - Turning Wireless debugging on (by the user) starts the helper by itself; so does USB
+//    debugging where the user set up adb over TCP (`adb tcpip 5555`), with no Wi-Fi needed.
 //  - After a reboot (Android turns Wireless debugging off): one "Tap to resume" notification, or,
 //    if the user opted in, an automatic restart followed by the per-phone test: Wireless debugging
 //    is switched off again and kept off only if the helper survives that on this phone.
@@ -45,6 +46,9 @@ final class HelperControl {
 
     static final String ADB_WIFI = "adb_wifi_enabled";
     static final String PAIR_NAME = "Hush";
+    static final int ADB_TCP_PORT = 5555;   // `adb tcpip 5555` by the user, the port every guide uses
+    // Why Hush won't open adb over TCP on this phone (and turns "Restart without Wi-Fi" off).
+    static final String NO_KEY = "this phone's adb lets anyone in without a key (unlocked bootloader or debug build)";
     private static final long WINDOW = 10 * 60_000L;
     private static final int MAX_RESTARTS = 3;
 
@@ -53,7 +57,10 @@ final class HelperControl {
     private static final ArrayDeque<Long> restarts = new ArrayDeque<>();
     private static volatile Result last;
     private static volatile String lastError = "", lastLogged = "";
-    private static volatile boolean pending, phoneTestRunning, booting, turnedOn, switching;
+    private static volatile boolean pending, phoneTestRunning, booting, turnedOn, switching, tcpTried;
+    // When the user last switched USB debugging on: only then may adb over TCP ask them to allow Hush.
+    private static volatile long usbOnAt = -60_000L;
+    private static final long PROMPT_WINDOW = 15_000L;
     private static boolean initialized;
     private static ConnectivityManager.NetworkCallback wifiWait;
 
@@ -68,18 +75,22 @@ final class HelperControl {
             if (connected) onConnected(c); else onDied(c);
         });
         if (Build.VERSION.SDK_INT >= 30) {
-            c.getContentResolver().registerContentObserver(Settings.Global.getUriFor(ADB_WIFI), false,
-                    new ContentObserver(main) {
-                        @Override public void onChange(boolean self) {
-                            // The user (or Hush) turned Wireless debugging on: start the helper. A
-                            // running helper may be handing its Binder over again right now (Hush's
-                            // process was restarted), so look again after a moment.
-                            main.postDelayed(() -> {
-                                if (debuggingOn(c) && wanted(c) && !HushHelper.ready() && !phoneTestRunning)
-                                    ensure(c, false, false);
-                            }, 2500);
-                        }
-                    });
+            android.net.Uri usb = Settings.Global.getUriFor(Settings.Global.ADB_ENABLED);
+            ContentObserver debugging = new ContentObserver(main) {
+                @Override public void onChange(boolean self, android.net.Uri uri) {
+                    if (usb.equals(uri) && usbDebuggingOn(c)) usbOnAt = SystemClock.elapsedRealtime();
+                    // The user (or Hush) turned Wireless debugging on, or USB debugging (with adb
+                    // over TCP set up, enough to start without Wi-Fi): start the helper. A running
+                    // helper may be handing its Binder over again right now (Hush's process was
+                    // restarted), and adbd needs a moment to start, so look again after a moment.
+                    main.postDelayed(() -> {
+                        if ((debuggingOn(c) || usbDebuggingOn(c)) && wanted(c) && !HushHelper.ready() && !phoneTestRunning)
+                            ensure(c, false, false);
+                    }, 2500);
+                }
+            };
+            c.getContentResolver().registerContentObserver(Settings.Global.getUriFor(ADB_WIFI), false, debugging);
+            c.getContentResolver().registerContentObserver(usb, false, debugging);
             // A helper that outlived Hush's process hands its Binder over within about a second; if
             // none came (after a reboot, or it died meanwhile), act now as after a boot. Android
             // starts Hush's process right after the unlock (to bind the ad watcher), but delivers
@@ -103,6 +114,10 @@ final class HelperControl {
 
     static boolean debuggingOn(Context c) {
         return Settings.Global.getInt(c.getContentResolver(), ADB_WIFI, 0) == 1;
+    }
+
+    static boolean usbDebuggingOn(Context c) {
+        return Settings.Global.getInt(c.getContentResolver(), Settings.Global.ADB_ENABLED, 0) == 1;
     }
 
     // Hush may switch Wireless debugging itself (Android 13+, after the helper granted the permission).
@@ -172,6 +187,25 @@ final class HelperControl {
             lastError = why == null ? "" : why;
             return why == null ? Result.READY : Result.FAILED;
         }
+        // adb over TCP (opened by Hush, see openTcp, or by the user with `adb tcpip 5555`; Android
+        // keeps it until the next reboot): adbd then listens on that port whenever it runs, also for
+        // USB debugging alone, so the helper starts without Wi-Fi, e.g. right after USB debugging is
+        // switched on again. Best effort: anything that fails goes the usual way below. Right after
+        // the user switched USB debugging on, a key adb no longer allows (the 7-day timeout) may ask
+        // them to allow it again; never at any other moment.
+        int tcp = tcpPort(c);
+        if (tcp > 0) {
+            try {
+                startOver(c, tcp, SystemClock.elapsedRealtime() - usbOnAt < PROMPT_WINDOW);
+                if (HushHelper.ready()) {
+                    lastError = "";
+                    Events.add(c, Events.INFO, "Skipping helper started through adb over TCP (port " + tcp + ")");
+                    return Result.READY;
+                }
+            } catch (Exception e) {
+                Log.i(Hush.TAG, "adb over TCP: " + e);
+            }
+        }
         if (!onWifi(c)) { lastError = "no Wi-Fi"; return Result.NO_WIFI; }
         boolean wasOn = debuggingOn(c);
         if (!wasOn && !(mayEnable && setDebugging(c, true))) { lastError = "Wireless debugging is off"; return Result.DEBUGGING_OFF; }
@@ -184,13 +218,9 @@ final class HelperControl {
             lastError = "Wireless debugging port not found";
             return debuggingOn(c) ? Result.FAILED : Result.DEBUGGING_OFF;
         }
-        // The connection stays open until the helper has handed over its Binder: closing it right
-        // after the start command can end the helper before it has detached from the session.
         for (int attempt = 1; ; attempt++) {
-            try (AdbConnection adb = AdbConnection.open(AdbKey.get(c), "127.0.0.1", port)) {
-                adb.shell(HushHelper.startCommand(c));
-                long end = SystemClock.elapsedRealtime() + 8000;
-                while (!HushHelper.ready() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50);
+            try {
+                startOver(c, port, false);
                 break;
             } catch (AdbConnection.NotPairedException e) {
                 // Right after Wireless debugging is switched on, adbd can drop the first connections
@@ -218,6 +248,17 @@ final class HelperControl {
         else if (!new Prefs(c).autoRestart()) new Prefs(c).debuggingWasOn(true);
         lastError = "";
         return Result.READY;
+    }
+
+    // Runs the start command over adb on this phone's port. The connection stays open until the
+    // helper has handed over its Binder: closing it right after the start command can end the
+    // helper before it has detached from the session.
+    private static void startOver(Context c, int port, boolean mayPrompt) throws Exception {
+        try (AdbConnection adb = AdbConnection.open(AdbKey.get(c), "127.0.0.1", port, mayPrompt)) {
+            adb.shell(HushHelper.startCommand(c));
+            long end = SystemClock.elapsedRealtime() + 8000;
+            while (!HushHelper.ready() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50);
+        }
     }
 
     // "Use root" on the setup screen: start the helper with root, replacing one started over Wireless
@@ -328,7 +369,132 @@ final class HelperControl {
             SpotifyBackground.ensureAllowed(c);   // before the first skip, not after it
             Xiaomi.allowAutostart(c);
             AdWatcher.ensureConnected(c);
+            // "Restart without Wi-Fi": a reboot closed adb over TCP again. Last, as it restarts the
+            // helper; once per process, so a phone where it fails is not retried at every start.
+            if (p.adbTcp() && !p.root() && tcpPort(c) == 0 && !tcpTried) { tcpTried = true; openTcp(c); }
         });
+    }
+
+    // ---- adb over TCP ("Restart without Wi-Fi") ----
+
+    // The port adbd listens on for adb over TCP: Hush's own, else 5555 (`adb tcpip 5555` by the
+    // user); 0 for neither. Listening means binding to it fails; unlike a connection, this does not
+    // touch adbd.
+    static int tcpPort(Context c) {
+        int own = new Prefs(c).tcpPort();
+        return own > 0 && AdbMdns.inUse(own) ? own : AdbMdns.inUse(ADB_TCP_PORT) ? ADB_TCP_PORT : 0;
+    }
+
+    // Opting in or out in Settings. done gets null, or why adb over TCP could not be switched.
+    static void adbTcpChanged(Context ctx, boolean on, java.util.function.Consumer<String> done) {
+        Context c = ctx.getApplicationContext();
+        new Prefs(c).adbTcp(on);
+        worker.execute(() -> {
+            String why = on ? openTcp(c) : closeTcp(c);
+            main.post(() -> done.accept(why));
+        });
+    }
+
+    // Hush opens adb over TCP with adbd's own `tcpip:` service (what `adb tcpip` sends) over
+    // Wireless debugging, so once per reboot on Wi-Fi: the shell may not set adbd's TCP port (only
+    // init, adbd and system_server may). Never where adb would let anyone in without a key: that
+    // turns the option off. Returns null, or why not.
+    private static String openTcp(Context c) {
+        if (tcpPort(c) > 0) return null;
+        if (!onWifi(c)) return "no Wi-Fi";
+        boolean wasOn = debuggingOn(c);
+        if (!wasOn && !setDebugging(c, true)) return "Wireless debugging is off";
+        int via = AdbMdns.find(c, AdbMdns.TLS_CONNECT, wasOn ? 4000 : 10000);
+        int port = newTcpPort();
+        new Prefs(c).tcpPort(port);   // before the switch, which restarts the helper over it
+        String why = via <= 0 ? "Wireless debugging port not found" : switchTcp(c, via, port, true);
+        // Back as the user had it, unless that stops adbd (USB debugging off too) and the helper with it.
+        if (!wasOn && usbDebuggingOn(c)) setDebugging(c, false);
+        if (why != null && why.startsWith(NO_KEY)) new Prefs(c).adbTcp(false);
+        Events.add(c, Events.INFO, why == null
+                ? "Opened adb over TCP (port " + port + ") until the next reboot, so skipping restarts without Wi-Fi"
+                : "Couldn't open adb over TCP: " + why);
+        return why;
+    }
+
+    // A random port, not 5555: scanners and adb worms try 5555 (a scan of the phone finds any port).
+    // Below Linux's ephemeral range (32768 on), so no outgoing connection can hold it.
+    private static int newTcpPort() {
+        int port = 0;
+        for (int i = 0; i < 20 && (port == 0 || AdbMdns.inUse(port)); i++)
+            port = java.util.concurrent.ThreadLocalRandom.current().nextInt(10000, 32768);
+        return port;
+    }
+
+    // Off again: adbd's `usb:` service (what `adb usb` sends) closes the port at once.
+    private static String closeTcp(Context c) {
+        int port = tcpPort(c);
+        if (port == 0) return null;
+        String why = switchTcp(c, port, port, false);
+        Events.add(c, Events.INFO, why == null ? "Closed adb over TCP" : "Couldn't close adb over TCP: " + why);
+        return why;
+    }
+
+    private static final String KEY_PROPS = "getprop ro.boot.verifiedbootstate; getprop ro.debuggable; getprop ro.adb.secure";
+
+    // adbd's own rule (adb/daemon/main.cpp): with an unlocked bootloader or a debuggable build, adb
+    // asks for a key only if ro.adb.secure says so, and lets anyone in if it is missing. Takes what
+    // KEY_PROPS prints; anything unreadable counts as no key.
+    static boolean asksForKey(String props) {
+        String[] v = props.split("\n", -1);
+        if (v.length < 3) return false;
+        boolean relaxed = "orange".equals(v[0].trim()) || "1".equals(v[1].trim());
+        return !relaxed || java.util.Arrays.asList("1", "y", "yes", "on", "true").contains(v[2].trim());
+    }
+
+    // Sends one of adbd's restart services (`tcpip:<port>`, or `usb:`) over the adb port `via` and
+    // waits for `port` to open or close. adbd restarts, which ends the helper (it runs in adbd's
+    // process group), so the helper is started again right after, the usual way (over the new port
+    // first). Opening makes sure adb asks for a key: by adbd's rule first, then by asking adbd, in
+    // case a build differs; a port that lets anyone in is closed again at once.
+    private static String switchTcp(Context c, int via, int port, boolean open) {
+        switching = true;
+        try {
+            // One service per connection: adbd can close a shell twice, and a second service on the
+            // same connection would take that for its answer.
+            if (open) {
+                try (AdbConnection adb = AdbConnection.open(AdbKey.get(c), "127.0.0.1", via, false)) {
+                    if (!asksForKey(adb.shell(KEY_PROPS))) return NO_KEY;
+                }
+            }
+            try (AdbConnection adb = AdbConnection.open(AdbKey.get(c), "127.0.0.1", via, false)) {
+                restartAdbd(adb, open ? "tcpip:" + port : "usb:");
+            }
+            String why = awaitTcp(port, open);
+            if (why == null && open) {
+                try (AdbConnection adb = AdbConnection.open(AdbKey.get(c), "127.0.0.1", port, false)) {
+                    if (!adb.keyChecked()) {
+                        restartAdbd(adb, "usb:");
+                        why = awaitTcp(port, false) == null ? NO_KEY : NO_KEY + "; restart the phone to close port " + port;
+                    }
+                } catch (AdbConnection.NotPairedException asked) {}   // it asked for a key, as it should
+            }
+            for (int i = 0; i < 40 && HushHelper.ready(); i++) SystemClock.sleep(50);   // ends with adbd
+            return why;
+        } catch (Exception e) {
+            return e.getClass().getSimpleName() + ": " + e.getMessage();
+        } finally {
+            switching = false;
+            if (!HushHelper.ready() && wanted(c)) {
+                Result r = start(c, true);
+                if (r != Result.READY) notifyStopped(c, r);
+            }
+        }
+    }
+
+    private static void restartAdbd(AdbConnection adb, String service) {
+        try { adb.service(service); }
+        catch (java.io.IOException restarted) {}   // adbd can restart before it answers
+    }
+
+    private static String awaitTcp(int port, boolean open) {
+        for (int i = 0; i < 100 && AdbMdns.inUse(port) != open; i++) SystemClock.sleep(100);
+        return AdbMdns.inUse(port) == open ? null : "adb didn't switch";
     }
 
     // Android switches Wireless debugging off when Wi-Fi drops. With USB debugging off too, Android
@@ -366,7 +532,12 @@ final class HelperControl {
         if (!wanted(c) || phoneTestRunning || switching) return;
         long now = SystemClock.elapsedRealtime();
         Prefs p = new Prefs(c);
-        synchronized (restarts) {
+        // USB and Wireless debugging both off: Android stopped adbd on purpose, and the helper with
+        // it. Not a crash, so not counted (someone who switches USB debugging off now and then would
+        // otherwise hit the limit); it comes back when either is switched on (see init). A helper
+        // started with root does not depend on adbd, so its deaths always count.
+        boolean adbdStopped = !usbDebuggingOn(c) && !debuggingOn(c) && !p.root();
+        if (!adbdStopped) synchronized (restarts) {
             while (!restarts.isEmpty() && now - restarts.peekFirst() > WINDOW) restarts.pollFirst();
             if (restarts.size() >= MAX_RESTARTS) {
                 if (Prefs.TEST_SAFE.equals(p.phoneTest()) && !debuggingOn(c) && !p.root()) {
@@ -433,6 +604,9 @@ final class HelperControl {
             return;
         }
         p.updating(false);
+        // adb over TCP needs no Wi-Fi (start() tries it first); it is open only until a reboot, so
+        // this is Hush's process starting again (a cleaner, a crash, an update) on mobile data.
+        if (!onWifi(c) && tcpPort(c) > 0) { ensure(c, false, true); return; }
         // Without Wi-Fi the helper cannot start (Android runs Wireless debugging only on Wi-Fi), so
         // that is the reason to give, not "Wireless debugging is off": tapping could not help then.
         // Hush resumes by itself when Wi-Fi is back. Said in Recent activity too, as start() does.
@@ -603,6 +777,7 @@ final class HelperControl {
                 + "\nauto restart: " + p.autoRestart() + " (can switch debugging: " + canToggleDebugging(c) + ")"
                 + "\nper-phone test: " + (p.phoneTest().isEmpty() ? "not run" : p.phoneTest())
                 + "\nwireless debugging: " + (debuggingOn(c) ? "on" : "off")
+                + "\nadb over TCP: " + (tcpPort(c) > 0 ? "open (port " + tcpPort(c) + ")" : "closed") + (p.adbTcp() ? " (kept open by Hush)" : "")
                 + "\nspotify in background: " + (SpotifyBackground.restricted() ? "restricted" : "allowed or unknown")
                 + "\nlast start: " + last + (lastError.isEmpty() ? "" : " (" + lastError + ")");
     }
