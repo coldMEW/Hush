@@ -250,7 +250,8 @@ Hush is updated (the old helper exits when its APK is replaced), and 4 to 5 s af
 unlocked following a reboot (Android starts no apps before the first unlock).
 
 **Self-healing.** Hush watches the helper's Binder. If the helper dies, Hush starts it again
-(up to 3 times in 10 minutes). If it can't (Wireless debugging off, no Wi-Fi, pairing forgotten),
+(up to 3 times in 10 minutes; a death while USB and Wireless debugging are both off does not count,
+since Android then stops adbd on purpose). If it can't (Wireless debugging off, no Wi-Fi, pairing forgotten),
 ads are muted and one notification says why. Tapping it resumes: on Android 13+ Hush turns
 Wireless debugging on itself (with `WRITE_SECURE_SETTINGS`, which the helper grants it once), so
 skipping is back in about 1 s (up to about 6 s if Wireless debugging takes a moment to start).
@@ -314,6 +315,35 @@ helper then keeps running on mobile data.
 A connection refused right after Wireless debugging was switched on is tried once more before
 Hush concludes that the pairing is gone.
 
+**adb over TCP.** After `adb tcpip 5555` (run by the user, from a computer or an adb app; Android
+keeps it until the next reboot) adbd also listens on TCP port 5555 whenever it runs, also for USB
+debugging alone. Hush tries `127.0.0.1:5555` first at every helper start. That connection has no
+TLS: adbd sends a 20-byte token, Hush signs it with its paired key (PKCS#1 v1.5, the token taken as
+a SHA-1 digest, as adbd's `RSA_verify(NID_sha1, …)` expects), and adbd checks it against the same key
+list pairing adds to. Nothing listening is refused at once and the start goes on over Wireless
+debugging as before. Hush also starts the helper when USB debugging is switched on, so after USB
+debugging was off for a while (which stops adbd and the helper with it), skipping comes back without
+Wi-Fi (measured on the emulator: 3 s after USB debugging is back on), and when Hush's own process
+starts again off Wi-Fi with the port open. Verified on an Android 15 emulator with adb
+authorization on (`ro.adb.secure=1`): pairing adds Hush's key to `adb_keys`, adbd accepts it over TCP,
+and `service.adb.tcp.port` survives switching USB debugging off and on (until a reboot); phone makers
+may change that last part.
+
+Hush opens the port itself only with **Restart without Wi-Fi** (Settings, opt-in): adbd then listens on
+every network the phone is on, not only on the phone itself, and a key must still be allowed to
+connect. The shell may not set adbd's TCP port (`service.adb.tcp.port` is `adbd_config_prop`, which
+only init, adbd and system_server may set), so Hush sends adbd's own `tcpip:5555` service over its
+Wireless debugging connection, as `adb tcpip 5555` does. adbd restarts in TCP mode and ends the
+helper with it, so Hush starts the helper again at once, over the new port. A reboot closes the port,
+so Hush opens it again after its helper has started on Wi-Fi (once per start of Hush's process).
+Turning the switch off sends `usb:` (as `adb usb` does), which closes it at once; the helper is then
+started again over Wireless debugging.
+
+Android forgets a key that was not used for 7 days. Over Wireless debugging that means pairing again;
+over TCP adbd can instead show its "Allow USB debugging?" prompt for Hush's key. Hush asks for it
+only within 15 s after the user switched USB debugging on, the moment the user expects Hush to
+reconnect, and waits up to 30 s for the answer.
+
 **After a reboot.** Android turns Wireless debugging off when the phone restarts (some versions
 turn it back on by themselves shortly after boot; Hush then resumes silently). By default Hush
 leaves the setting as you left it, the same as Shizuku, and shows the notification above. With
@@ -337,7 +367,8 @@ charge only mode". Setup shows only the step for your phone.
 - Android turns on Wireless debugging only on Wi-Fi (no internet needed), so Wi-Fi is needed to pair
   and to start the helper. A running helper needs no network and keeps skipping on mobile data as
   long as USB debugging is on, which Hush turns on while Skip is selected (see Mobile data above).
-  If the helper has to start without Wi-Fi (e.g. after a reboot), Hush mutes ads until Wi-Fi is back.
+  If the helper has to start without Wi-Fi (e.g. after a reboot), Hush mutes ads until Wi-Fi is back,
+  unless adb over TCP is set up (see adb over TCP above; it is gone after a reboot too).
 - Android forgets a pairing that has not been used for 7 days, unless "Disable adb authorization
   timeout" is on in Developer options. Hush then asks to pair again.
 - Shizuku without root stops at every reboot and must be started again.

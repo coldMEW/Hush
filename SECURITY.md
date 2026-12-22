@@ -37,6 +37,14 @@ VPN. It is built so that neither can be turned against the phone.
   when Wi-Fi is back, or when you tap "Skipping paused"), and, if you turned on automatic restart
   and the phone passed the test, off again right after. It never changes USB debugging or
   Developer options.
+- adb over TCP (port 5555) is opened by Hush only if you turn on "Restart without Wi-Fi", which
+  explains the trade-off first: adbd then listens on every network the phone is on, not only on the
+  phone itself, until the next reboot (Hush opens it again after each reboot) or until you turn it
+  off, which closes it at once. Hush opens it with adbd's own `tcpip:` service over its Wireless
+  debugging connection, as `adb tcpip 5555` does; the shell may not set that port itself. Every
+  connection still has to sign adbd's challenge with an allowed key. If Hush's key is no longer
+  allowed, Hush shows Android's "Allow USB debugging?" prompt only within 15 seconds after you
+  switched USB debugging on, so a prompt at any other moment is not Hush's.
 - Rooted phones can start the helper with root instead of Wireless debugging (setup screen, "Use
   root"). Root is used for that one start only: Hush asks the root app to run the start command as
   the shell user (`su 2000`), and the helper gives up root itself if it was started as root

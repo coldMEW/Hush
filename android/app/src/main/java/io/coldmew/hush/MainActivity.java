@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private View optUpdate, optUpdateCheck;
     private android.app.AlertDialog updating;
-    private View optSleep, optCar, statusDetails, setupSection, choiceSkip, choiceMute, choiceOff, optDns, optAuto;
+    private View optSleep, optCar, statusDetails, setupSection, choiceSkip, choiceMute, choiceOff, optDns, optAuto, optTcp;
     private ImageButton power;
     private TextView statusTitle, statusDesc;
     private TextView statSkipped, statResume, statMuted, statDns;
@@ -132,6 +132,8 @@ public class MainActivity extends Activity {
         });
         optAuto = row(R.id.opt_auto, R.string.opt_auto, R.string.opt_auto_desc);
         optAuto.setOnClickListener(v -> toggleAutoRestart());
+        optTcp = row(R.id.opt_tcp, R.string.opt_tcp, R.string.opt_tcp_desc);
+        optTcp.setOnClickListener(v -> toggleAdbTcp());
         optUpdate = row(R.id.opt_update, R.string.opt_update, R.string.opt_update);
         optUpdate.setOnClickListener(v -> startUpdate());
         optUpdateCheck = row(R.id.opt_update_check, R.string.opt_update_check, R.string.opt_update_check_desc);
@@ -360,6 +362,24 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    // Opt-in "Restart without Wi-Fi" (adb over TCP), explained once before it is turned on: it opens
+    // a port other devices can reach.
+    private void toggleAdbTcp() {
+        if (prefs.adbTcp()) { HelperControl.adbTcpChanged(this, false, why -> refresh()); refresh(); return; }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.tcp_title)
+                .setMessage(R.string.tcp_text)
+                .setPositiveButton(R.string.auto_turn_on, (d, w) -> {
+                    HelperControl.adbTcpChanged(this, true, why -> {
+                        if (why != null) Toast.makeText(this, getString(R.string.tcp_failed, why), Toast.LENGTH_LONG).show();
+                        refresh();
+                    });
+                    refresh();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
     // Anonymous: maker, model family, Android version, Hush version and state. Nothing personal.
     private void copyDiagnostics() {
         String v = "";
@@ -466,6 +486,7 @@ public class MainActivity extends Activity {
         ((TextView) optSleep.findViewById(R.id.summary)).setText(SleepTimer.describe(this));
         ((TextView) optCar.findViewById(R.id.summary)).setText(carDesc());
         renderAutoRestart();
+        renderAdbTcp();
         String latest = prefs.latestVersion(), current = Updater.version(this);
         ((TextView) optUpdate.findViewById(R.id.summary)).setText(Updater.newer(latest, current)
                 ? (prefs.latestSummary().isEmpty() ? getString(R.string.opt_update_available_plain, latest)
@@ -653,6 +674,20 @@ public class MainActivity extends Activity {
         optAuto.setEnabled(can);
         optAuto.setAlpha(can ? 1f : 0.5f);
         if (Build.VERSION.SDK_INT >= 30) optAuto.setStateDescription(getString(on ? R.string.state_on : R.string.state_off));
+    }
+
+    // "Restart without Wi-Fi": like the automatic restart, only once Hush is paired, and not with root.
+    private void renderAdbTcp() {
+        boolean show = HelperControl.supported() && prefs.paired() && !prefs.root();
+        int vis = show ? View.VISIBLE : View.GONE;
+        optTcp.setVisibility(vis);
+        findViewById(R.id.opt_tcp_divider).setVisibility(vis);
+        if (!show) return;
+        boolean on = prefs.adbTcp();
+        ((TextView) optTcp.findViewById(R.id.summary)).setText(!on ? R.string.opt_tcp_desc
+                : HelperControl.tcpOpen() ? R.string.opt_tcp_desc_open : R.string.opt_tcp_desc_on);
+        ((Switch) optTcp.findViewById(R.id.toggle)).setChecked(on);
+        if (Build.VERSION.SDK_INT >= 30) optTcp.setStateDescription(getString(on ? R.string.state_on : R.string.state_off));
     }
 
     private void setupRow(int title, int desc, int action, View.OnClickListener click) {
