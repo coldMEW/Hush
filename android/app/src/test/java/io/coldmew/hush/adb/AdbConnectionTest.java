@@ -1,7 +1,13 @@
 package io.coldmew.hush.adb;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -24,5 +30,27 @@ public class AdbConnectionTest {
         v.initVerify(kp.getPublic());
         v.update(message);
         assertTrue(v.verify(sig));
+    }
+
+    // A build that lets adb in without a key answers CNXN with CNXN at once: keyChecked() must say
+    // so, as Hush then closes the port again.
+    @Test public void noKeyAskedIsReported() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread adbd = new Thread(() -> {
+                try (Socket s = server.accept()) {
+                    s.getInputStream().read(new byte[4096]);
+                    int cnxn = 0x4e584e43;
+                    ByteBuffer b = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN);
+                    b.putInt(cnxn).putInt(0x01000001).putInt(4096).putInt(0).putInt(0).putInt(~cnxn);
+                    s.getOutputStream().write(b.array());
+                    s.getInputStream().read();
+                } catch (java.io.IOException ignored) {}
+            });
+            adbd.start();
+            try (AdbConnection c = AdbConnection.open(null, "127.0.0.1", server.getLocalPort(), false)) {
+                assertFalse(c.keyChecked());
+            }
+            adbd.join(5000);
+        }
     }
 }

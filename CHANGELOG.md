@@ -8,9 +8,11 @@ All notable changes to Hush are documented here. The format follows
 
 ### Added
 - **Restart without Wi-Fi** (Settings, opt-in): after USB debugging was switched off and on again,
-  skipping comes back by itself, also on mobile data. Hush opens adb over TCP (port 5555, as
-  `adb tcpip 5555` does) once after each reboot on Wi-Fi, and starts its helper through it as soon as
-  USB debugging is back on. A port you opened yourself with `adb tcpip 5555` is used too.
+  skipping comes back by itself, also on mobile data. Hush opens adb over TCP (on a random port, as
+  `adb tcpip` does) once after each reboot on Wi-Fi, and starts its helper through it as soon as
+  USB debugging is back on. A port you opened yourself with `adb tcpip 5555` is used too. Hush
+  won't open it on a phone where adb lets anyone in without a key (possible with an unlocked
+  bootloader or a custom ROM): it checks before opening the port and again right after.
 - If Android has forgotten Hush's key (after 7 days unused), adb over TCP asks you to allow it again
   with Android's own prompt, right after you switch USB debugging on, instead of pairing again.
 

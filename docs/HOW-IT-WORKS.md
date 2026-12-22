@@ -317,11 +317,12 @@ Hush concludes that the pairing is gone.
 
 **adb over TCP.** After `adb tcpip 5555` (run by the user, from a computer or an adb app; Android
 keeps it until the next reboot) adbd also listens on TCP port 5555 whenever it runs, also for USB
-debugging alone. Hush tries `127.0.0.1:5555` first at every helper start. That connection has no
+debugging alone. Hush tries that port (or the one it opened itself, below) on `127.0.0.1` first at
+every helper start, if adbd listens on it. That connection has no
 TLS: adbd sends a 20-byte token, Hush signs it with its paired key (PKCS#1 v1.5, the token taken as
 a SHA-1 digest, as adbd's `RSA_verify(NID_sha1, …)` expects), and adbd checks it against the same key
-list pairing adds to. Nothing listening is refused at once and the start goes on over Wireless
-debugging as before. Hush also starts the helper when USB debugging is switched on, so after USB
+list pairing adds to. Otherwise, or if that fails, the start goes on over Wireless debugging as
+before. Hush also starts the helper when USB debugging is switched on, so after USB
 debugging was off for a while (which stops adbd and the helper with it), skipping comes back without
 Wi-Fi (measured on the emulator: 3 s after USB debugging is back on), and when Hush's own process
 starts again off Wi-Fi with the port open. Verified on an Android 15 emulator with adb
@@ -332,12 +333,25 @@ may change that last part.
 Hush opens the port itself only with **Restart without Wi-Fi** (Settings, opt-in): adbd then listens on
 every network the phone is on, not only on the phone itself, and a key must still be allowed to
 connect. The shell may not set adbd's TCP port (`service.adb.tcp.port` is `adbd_config_prop`, which
-only init, adbd and system_server may set), so Hush sends adbd's own `tcpip:5555` service over its
-Wireless debugging connection, as `adb tcpip 5555` does. adbd restarts in TCP mode and ends the
+only init, adbd and system_server may set), so Hush sends adbd's own `tcpip:<port>` service over its
+Wireless debugging connection, as `adb tcpip` does. The port is random, 10000 to 32767: scanners and
+adb worms try 5555 (a scan of the phone still finds any port), and below Linux's ephemeral range no
+outgoing connection can hold it. adbd restarts in TCP mode and ends the
 helper with it, so Hush starts the helper again at once, over the new port. A reboot closes the port,
 so Hush opens it again after its helper has started on Wi-Fi (once per start of Hush's process).
 Turning the switch off sends `usb:` (as `adb usb` does), which closes it at once; the helper is then
 started again over Wireless debugging.
+
+adbd asks for a key only on a locked user build, or where `ro.adb.secure` says so: with an unlocked
+bootloader (`ro.boot.verifiedbootstate=orange`) or a debuggable build it reads `ro.adb.secure` and
+lets anyone in if that is missing (`adb/daemon/main.cpp`). An open port there would be a shell for
+anyone on the network. So Hush first reads those three properties over Wireless debugging and doesn't
+open the port if adbd wouldn't ask for a key; right after opening it, Hush connects once more and
+checks that adbd sent its token. If adbd let it in without one, Hush sends `usb:` at once (on the
+emulator 33 ms after adbd started listening) and turns the option off. Each step uses its own
+connection: adbd can close a shell stream twice, and a second service on the same connection takes
+that for its own answer. Verified on the emulator: with `ro.adb.secure=0` Hush refuses, and in a test
+build without the first check, the second one closed the port.
 
 Android forgets a key that was not used for 7 days. Over Wireless debugging that means pairing again;
 over TCP adbd can instead show its "Allow USB debugging?" prompt for Hush's key. Hush asks for it

@@ -684,8 +684,9 @@ public class MainActivity extends Activity {
         findViewById(R.id.opt_tcp_divider).setVisibility(vis);
         if (!show) return;
         boolean on = prefs.adbTcp();
-        ((TextView) optTcp.findViewById(R.id.summary)).setText(!on ? R.string.opt_tcp_desc
-                : HelperControl.tcpOpen() ? R.string.opt_tcp_desc_open : R.string.opt_tcp_desc_on);
+        int port = HelperControl.tcpPort(this);
+        ((TextView) optTcp.findViewById(R.id.summary)).setText(!on ? getString(R.string.opt_tcp_desc)
+                : port > 0 ? getString(R.string.opt_tcp_desc_open, port) : getString(R.string.opt_tcp_desc_on));
         ((Switch) optTcp.findViewById(R.id.toggle)).setChecked(on);
         if (Build.VERSION.SDK_INT >= 30) optTcp.setStateDescription(getString(on ? R.string.state_on : R.string.state_off));
     }

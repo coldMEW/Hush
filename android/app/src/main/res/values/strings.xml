@@ -290,9 +290,9 @@
     <string name="opt_tcp">Restart without Wi-Fi</string>
     <string name="opt_tcp_desc">Off. After USB debugging was off, Hush needs Wi-Fi to start again.</string>
     <string name="opt_tcp_desc_on">On. Hush opens adb over TCP the next time it starts on Wi-Fi.</string>
-    <string name="opt_tcp_desc_open">On. adb over TCP is open (port 5555) until the next reboot.</string>
+    <string name="opt_tcp_desc_open">On. adb over TCP is open (port %1$d) until the next reboot.</string>
     <string name="tcp_title">Restart without Wi-Fi?</string>
-    <string name="tcp_text">Hush opens adb over TCP on port 5555, as \"adb tcpip 5555\" does, now and after each reboot (on Wi-Fi). Then, when USB debugging is switched off and on again, Hush starts its helper by itself, also on mobile data.\n\nPort 5555 can be reached from every network the phone is on. Connecting still needs a key you allowed. Hush asks Android to allow it only right after you switch USB debugging on; if Android asks to allow USB debugging at any other time, tap Deny.</string>
+    <string name="tcp_text">Hush opens adb over TCP on a random port, as \"adb tcpip\" does, now and after each reboot (on Wi-Fi). Then, when USB debugging is switched off and on again, Hush starts its helper by itself, also on mobile data.\n\nThe port can be reached from every network the phone is on. Connecting still needs a key you allowed, and Hush won\'t open it on a phone where adb lets anyone in without one. Hush asks Android to allow it only right after you switch USB debugging on; if Android asks to allow USB debugging at any other time, tap Deny.</string>
     <string name="tcp_failed">Couldn\'t open adb over TCP: %1$s</string>
     <string name="opt_diag">Copy diagnostics</string>
     <string name="opt_diag_desc">For bug reports: phone model, Android version and Hush\'s state only.</string>

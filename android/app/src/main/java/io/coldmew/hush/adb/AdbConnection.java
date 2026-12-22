@@ -35,8 +35,13 @@ public final class AdbConnection implements Closeable {
     private final Socket raw;
     private InputStream in;
     private OutputStream out;
+    private boolean keyChecked;
 
     private AdbConnection(Socket raw) { this.raw = raw; }
+
+    // Whether adbd asked for a key (the TLS certificate or a signed token) before letting this
+    // connection in: adb over TCP lets anyone in without one on some unlocked or debug builds.
+    public boolean keyChecked() { return keyChecked; }
 
     // mayPrompt: if adb over TCP refuses the key, Android may ask the user to allow it (see below).
     public static AdbConnection open(AdbKey key, String host, int port, boolean mayPrompt) throws IOException {
@@ -51,6 +56,7 @@ public final class AdbConnection implements Closeable {
             c.send(A_CNXN, VERSION, MAX_DATA, "host::\u0000".getBytes(StandardCharsets.UTF_8));
             Message m = c.read();
             if (m.command == A_STLS) {
+                c.keyChecked = true;
                 c.send(A_STLS, STLS_VERSION, 0, null);
                 SSLSocket tls = (SSLSocket) key.sslContext().getSocketFactory().createSocket(raw, host, port, true);
                 try {
@@ -69,6 +75,7 @@ public final class AdbConnection implements Closeable {
                 }
             }
             if (m.command == A_AUTH) {
+                c.keyChecked = true;
                 // Legacy RSA auth: adb over TCP (`adb tcpip`), which has no TLS. adbd checks the
                 // signature against adb_keys, the list pairing adds to, so the paired key answers it.
                 c.send(A_AUTH, AUTH_SIGNATURE, 0, signToken(key.privateKey, m.payload));

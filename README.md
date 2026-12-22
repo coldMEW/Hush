@@ -165,8 +165,9 @@ ad instead of skipping it, because Spotify can't load the next song after a rest
 
 If you switch USB debugging off now and then, turn on **Restart without Wi-Fi** in Settings (or run
 `adb tcpip 5555` yourself once per reboot). Hush then starts its helper again by itself, without
-Wi-Fi, as soon as USB debugging is back on. This opens adb on port 5555 to every network the phone is
-on; connecting still needs a key you allowed.
+Wi-Fi, as soon as USB debugging is back on. This opens adb on a random port to every network the
+phone is on; connecting still needs a key you allowed, and Hush won't open it on a phone where adb
+lets anyone in without one (possible with an unlocked bootloader or a custom ROM).
 </details>
 
 <details>
